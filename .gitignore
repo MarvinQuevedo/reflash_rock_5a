@@ -1,0 +1,22 @@
+# ============================================
+# Rock 5A Reflash Toolkit - .gitignore
+# ============================================
+
+# Downloaded OS images (can be several GB each)
+images/
+*.img
+*.img.xz
+*.img.gz
+*.img.zst
+*.img.zip
+
+# Backup files (full SD card clones, 8-64 GB each)
+backups/
+
+# macOS metadata
+.DS_Store
+._*
+
+# Temporary files from extraction
+*.tmp
+tmp/
