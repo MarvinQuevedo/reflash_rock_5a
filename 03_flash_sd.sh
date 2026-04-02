@@ -1,18 +1,16 @@
 #!/bin/bash
 # ===========================================================================
-# 03_flash_sd.sh - Flash an OS image onto the microSD card
+# 03_flash_sd.sh - Flash an OS image onto the microSD card (macOS + Linux)
 # ===========================================================================
 #
 # Writes a disk image to the microSD card. Supports compressed images
 # (.img.xz, .img.gz, .img.zst, .zip) and uncompressed .img files.
-# Uses the raw disk device (/dev/rdiskN) for faster writes.
+# On macOS uses the raw disk device (/dev/rdiskN) for faster writes.
 #
 # Usage:
 #   ./03_flash_sd.sh                                      # Interactive
 #   ./03_flash_sd.sh ./images/rock5a_debian.img.xz        # Specify image
 #   ./03_flash_sd.sh ./images/rock5a_debian.img.xz /dev/disk4  # Both
-#
-# Requirements: macOS with diskutil, dd. Optional: xz, zstd (via brew).
 # ===========================================================================
 
 set -euo pipefail
@@ -68,23 +66,13 @@ TARGET_DISK="${2:-}"
 if [ -z "$TARGET_DISK" ]; then
     echo "Detected disks:"
     echo ""
-
     if ! select_disk; then
         exit 1
     fi
     TARGET_DISK="$SELECTED_DISK"
 fi
 
-# Safety check: never flash the system disk
-if [ "$TARGET_DISK" = "/dev/disk0" ] || [ "$TARGET_DISK" = "/dev/disk1" ]; then
-    echo ""
-    echo "ERROR: $TARGET_DISK appears to be the system disk."
-    echo "Cannot flash the system disk."
-    exit 1
-fi
-
-# Use raw disk device for faster writes
-RAW_DISK=$(echo "$TARGET_DISK" | sed 's|/dev/disk|/dev/rdisk|')
+RAW_DISK=$(get_raw_disk "$TARGET_DISK")
 
 echo ""
 echo "==========================================="
@@ -95,7 +83,7 @@ echo "  Image: $IMG_FILE"
 echo "  Disk:  $TARGET_DISK ($RAW_DISK)"
 echo ""
 
-diskutil info "$TARGET_DISK" | grep -E "Device / Media Name:|Disk Size:|Protocol:" | sed 's/^/  /'
+show_disk_info "$TARGET_DISK"
 
 echo ""
 echo "==========================================="
@@ -112,7 +100,7 @@ fi
 
 echo ""
 echo "Unmounting $TARGET_DISK..."
-diskutil unmountDisk "$TARGET_DISK"
+unmount_disk "$TARGET_DISK"
 
 echo ""
 echo "Flashing image..."
@@ -124,8 +112,8 @@ case "$IMG_FILE" in
     *.img.xz)
         echo "Decompressing (xz) and writing..."
         if ! command -v xz &>/dev/null; then
-            echo "Installing xz via brew..."
-            brew install xz
+            echo "Installing xz..."
+            install_pkg xz
         fi
         xz -dc "$IMG_FILE" | sudo dd of="$RAW_DISK" bs=4M status=progress
         ;;
@@ -136,8 +124,8 @@ case "$IMG_FILE" in
     *.img.zst)
         echo "Decompressing (zstd) and writing..."
         if ! command -v zstd &>/dev/null; then
-            echo "Installing zstd via brew..."
-            brew install zstd
+            echo "Installing zstd..."
+            install_pkg zstd
         fi
         zstd -dc "$IMG_FILE" | sudo dd of="$RAW_DISK" bs=4M status=progress
         ;;
@@ -172,7 +160,7 @@ sync
 
 echo ""
 echo "Ejecting disk..."
-diskutil eject "$TARGET_DISK" 2>/dev/null || true
+eject_disk "$TARGET_DISK"
 
 echo ""
 echo "==========================================="

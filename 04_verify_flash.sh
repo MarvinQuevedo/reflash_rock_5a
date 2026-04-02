@@ -1,16 +1,14 @@
 #!/bin/bash
 # ===========================================================================
-# 04_verify_flash.sh - Verify that the microSD was flashed correctly
+# 04_verify_flash.sh - Verify the microSD was flashed correctly (macOS + Linux)
 # ===========================================================================
 #
-# Checks the partition table, filesystem types, and boot signature of the
-# flashed microSD card to confirm the image was written successfully.
+# Checks partition table, filesystem types, and boot signature.
 #
 # Usage:
-#   ./04_verify_flash.sh             # Interactive disk selection
-#   ./04_verify_flash.sh /dev/disk4  # Specify disk directly
-#
-# Requirements: macOS with diskutil, dd, xxd
+#   ./04_verify_flash.sh             # Interactive
+#   ./04_verify_flash.sh /dev/disk4  # macOS
+#   ./04_verify_flash.sh /dev/sdb    # Linux
 # ===========================================================================
 
 set -euo pipefail
@@ -28,7 +26,6 @@ TARGET_DISK="${1:-}"
 if [ -z "$TARGET_DISK" ]; then
     echo "Detected disks:"
     echo ""
-
     if ! select_disk; then
         exit 1
     fi
@@ -39,38 +36,49 @@ echo ""
 echo "Verifying $TARGET_DISK..."
 echo ""
 
-# Show partition table
+# --- Show partition table ---
 echo "--- Partition table ---"
-diskutil list "$TARGET_DISK"
+if [ "$OS_TYPE" = "macos" ]; then
+    diskutil list "$TARGET_DISK"
+else
+    sudo fdisk -l "$TARGET_DISK" 2>/dev/null || lsblk -f "$TARGET_DISK"
+fi
 
 echo ""
 echo "--- Disk information ---"
-diskutil info "$TARGET_DISK" | grep -E "Disk Size:|Content|Protocol:|Media Name"
-
+show_disk_info "$TARGET_DISK"
 echo ""
 
-# Check for Linux partitions
-PARTITION_COUNT=$(diskutil list "$TARGET_DISK" | grep -c "Linux" || true)
+# --- Check for Linux partitions ---
+if [ "$OS_TYPE" = "macos" ]; then
+    PARTITION_COUNT=$(diskutil list "$TARGET_DISK" | grep -c "Linux" || true)
+else
+    PARTITION_COUNT=$(lsblk -n -o FSTYPE "$TARGET_DISK" 2>/dev/null | grep -c -E "ext4|ext3|ext2|btrfs|xfs|f2fs" || true)
+fi
 
 if [ "$PARTITION_COUNT" -gt 0 ]; then
     echo "Found $PARTITION_COUNT Linux partition(s)."
     echo ""
 
-    # List partition details
     echo "--- Partition details ---"
     echo ""
 
-    for part in "${TARGET_DISK}"s*; do
-        if [ -e "$part" ]; then
-            part_info=$(diskutil info "$part" 2>/dev/null || true)
-            fs_type=$(echo "$part_info" | grep "Type (Bundle):" | sed 's/.*: *//')
-            part_size=$(echo "$part_info" | grep "Disk Size:" | sed 's/.*: *//')
-            echo "  Partition: $part"
-            echo "  Filesystem: $fs_type"
-            echo "  Size: $part_size"
-            echo ""
-        fi
-    done
+    if [ "$OS_TYPE" = "macos" ]; then
+        for part in "${TARGET_DISK}"s*; do
+            if [ -e "$part" ]; then
+                part_info=$(diskutil info "$part" 2>/dev/null || true)
+                fs_type=$(echo "$part_info" | grep "Type (Bundle):" | sed 's/.*: *//')
+                part_size=$(echo "$part_info" | grep "Disk Size:" | sed 's/.*: *//')
+                echo "  Partition: $part"
+                echo "  Filesystem: $fs_type"
+                echo "  Size: $part_size"
+                echo ""
+            fi
+        done
+    else
+        lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT "$TARGET_DISK" 2>/dev/null | sed 's/^/  /'
+        echo ""
+    fi
 
     # Check boot signature
     echo "--- Boot sector check ---"
@@ -78,7 +86,6 @@ if [ "$PARTITION_COUNT" -gt 0 ]; then
     if [ "$MAGIC" = "55aa" ]; then
         echo "  MBR boot signature found (valid MBR)"
     else
-        # Check for GPT
         GPT_MAGIC=$(sudo dd if="$TARGET_DISK" bs=1 skip=512 count=8 2>/dev/null | strings)
         if echo "$GPT_MAGIC" | grep -q "EFI PART"; then
             echo "  GPT header found (valid GPT partition table)"

@@ -1,15 +1,13 @@
 #!/bin/bash
 # ===========================================================================
-# 02_identify_sd.sh - Identify the microSD card on macOS
+# 02_identify_sd.sh - Identify the microSD card (macOS + Linux)
 # ===========================================================================
 #
 # Lists all physical disks and highlights external/removable candidates.
-# Use this to confirm which /dev/diskN is your microSD before flashing.
+# Use this to confirm which device is your microSD before flashing.
 #
 # Usage:
 #   ./02_identify_sd.sh
-#
-# Requirements: macOS with diskutil
 # ===========================================================================
 
 set -euo pipefail
@@ -21,10 +19,14 @@ echo "========================================="
 echo "  Identify microSD Card"
 echo "========================================="
 echo ""
-echo "All physical disks:"
+echo "All disks:"
 echo ""
 
-diskutil list physical
+if [ "$OS_TYPE" = "macos" ]; then
+    diskutil list physical
+else
+    lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL,TRAN,RM
+fi
 
 echo ""
 echo "-----------------------------------------"

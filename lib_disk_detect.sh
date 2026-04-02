@@ -1,14 +1,14 @@
 #!/bin/bash
 # ===========================================================================
-# lib_disk_detect.sh - Shared library for detecting removable disks on macOS
+# lib_disk_detect.sh - Shared library for detecting removable disks
 # ===========================================================================
 #
-# Detects external/removable disks including:
-#   - USB card readers and drives
-#   - Built-in SD card readers (Secure Digital protocol)
-#   - Any disk marked as external or removable
+# Cross-platform (macOS + Linux) detection of removable/external disks.
 #
-# Compatible with bash 3.x (macOS stock bash).
+# macOS: Uses diskutil to detect USB, SD card readers, and external drives.
+# Linux: Uses lsblk to detect removable and USB-connected block devices.
+#
+# Compatible with bash 3.x (macOS stock bash) and bash 4+ (Linux).
 #
 # Exports:
 #   DETECTED_DISKS[]    - Array of detected disk device paths
@@ -18,27 +18,23 @@
 #
 # Usage:
 #   source ./lib_disk_detect.sh
-#   detect_external_disks
-#   # or
 #   select_disk
 #   echo "$SELECTED_DISK"
 # ===========================================================================
 
+SCRIPT_DIR_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR_LIB/lib_platform.sh"
+
 DETECTED_DISKS=()
 SELECTED_DISK=""
 
-# Scan all physical disks and filter for removable/external candidates.
-# Results are stored in DETECTED_DISKS[] and printed to stdout.
-detect_external_disks() {
-    DETECTED_DISKS=()
-
+# macOS implementation: uses diskutil
+_detect_disks_macos() {
     for disk in /dev/disk*; do
-        # Only match whole-disk devices (e.g. /dev/disk4), not partitions
         if [[ "$disk" =~ ^/dev/disk[0-9]+$ ]]; then
             info=$(diskutil info "$disk" 2>/dev/null || true)
             [ -z "$info" ] && continue
 
-            # Skip virtual/synthesized disks (APFS containers, disk images)
             is_virtual=$(echo "$info" | grep "Virtual:" | awk '{print $2}')
             [ "$is_virtual" = "Yes" ] && continue
 
@@ -48,13 +44,7 @@ detect_external_disks() {
             name=$(echo "$info" | grep "Device / Media Name:" | sed 's/.*: *//')
             size=$(echo "$info" | grep "Disk Size:" | sed 's/.*: *//' | sed 's/ (.*//')
 
-            # A disk is a candidate if ANY of these are true:
-            #   - Protocol contains "USB"
-            #   - Protocol is "Secure Digital" (built-in SD reader)
-            #   - Device Location is "External"
-            #   - Removable Media is "Removable" (excluding system disk)
             is_candidate=false
-
             if [[ "$protocol" == *"USB"* ]]; then
                 is_candidate=true
             elif [[ "$protocol" == *"Secure Digital"* ]]; then
@@ -74,9 +64,55 @@ detect_external_disks() {
     done
 }
 
-# Interactive disk selection. Calls detect_external_disks(), prompts user,
-# validates choice, and stores result in SELECTED_DISK.
-# Returns 0 on success, 1 on failure.
+# Linux implementation: uses lsblk
+_detect_disks_linux() {
+    while read -r line; do
+        # Format: NAME SIZE RM TRAN TYPE MODEL
+        dev=$(echo "$line" | awk '{print $1}')
+        size=$(echo "$line" | awk '{print $2}')
+        removable=$(echo "$line" | awk '{print $3}')
+        transport=$(echo "$line" | awk '{print $4}')
+        model=$(echo "$line" | awk '{for(i=6;i<=NF;i++) printf $i" "; print ""}' | sed 's/ *$//')
+
+        # A disk is a candidate if:
+        #   - Transport is USB or MMC (SD card)
+        #   - Or the disk is marked as removable (RM=1)
+        is_candidate=false
+        label=""
+
+        if [ "$transport" = "usb" ]; then
+            is_candidate=true
+            label="USB"
+        elif [ "$transport" = "mmc" ] || [[ "$dev" == *"mmcblk"* ]]; then
+            is_candidate=true
+            label="SD/MMC"
+        elif [ "$removable" = "1" ]; then
+            is_candidate=true
+            label="Removable"
+        fi
+
+        if [ "$is_candidate" = true ]; then
+            devpath="/dev/$dev"
+            [ -n "$model" ] && model_str="$model" || model_str="$label device"
+            idx=$((${#DETECTED_DISKS[@]} + 1))
+            echo "  $idx) $devpath - $model_str - $size [$label]"
+            DETECTED_DISKS+=("$devpath")
+        fi
+    done < <(lsblk -d -n -o NAME,SIZE,RM,TRAN,TYPE,MODEL 2>/dev/null | grep " disk" || true)
+}
+
+# Scan all disks and filter for removable/external candidates.
+detect_external_disks() {
+    DETECTED_DISKS=()
+
+    if [ "$OS_TYPE" = "macos" ]; then
+        _detect_disks_macos
+    else
+        _detect_disks_linux
+    fi
+}
+
+# Interactive disk selection with safety checks.
 select_disk() {
     local prompt_msg="${1:-Select disk [1]: }"
 
@@ -99,10 +135,20 @@ select_disk() {
 
     SELECTED_DISK="${DETECTED_DISKS[$((disk_choice - 1))]}"
 
-    # Safety: refuse to operate on the system disk
-    if [ "$SELECTED_DISK" = "/dev/disk0" ] || [ "$SELECTED_DISK" = "/dev/disk1" ]; then
-        echo "ERROR: $SELECTED_DISK appears to be the system disk. Aborting."
-        return 1
+    # Safety: refuse to operate on known system disks
+    if [ "$OS_TYPE" = "macos" ]; then
+        if [ "$SELECTED_DISK" = "/dev/disk0" ] || [ "$SELECTED_DISK" = "/dev/disk1" ]; then
+            echo "ERROR: $SELECTED_DISK appears to be the system disk. Aborting."
+            return 1
+        fi
+    else
+        # Linux: refuse /dev/sda or /dev/nvme0n1 if they are the root device
+        local root_dev
+        root_dev=$(lsblk -n -o PKNAME "$(findmnt -n -o SOURCE /)" 2>/dev/null || echo "sda")
+        if [ "$SELECTED_DISK" = "/dev/$root_dev" ]; then
+            echo "ERROR: $SELECTED_DISK is the root disk. Aborting."
+            return 1
+        fi
     fi
 
     return 0

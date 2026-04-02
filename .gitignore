@@ -20,3 +20,6 @@ backups/
 # Temporary files from extraction
 *.tmp
 tmp/
+
+# Last successful SSH probe (may contain passwords)
+.05_find_last_success
